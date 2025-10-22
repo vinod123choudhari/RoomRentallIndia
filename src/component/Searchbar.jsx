@@ -4,112 +4,208 @@ export default function SearchBar({ onSearch }) {
   const [query, setQuery] = useState("");
   const [budget, setBudget] = useState(5000);
   const [roomType, setRoomType] = useState("");
-  const [states, setStates] = useState([]);
-  const [cities, setCities] = useState([]);
   const [suggestions, setSuggestions] = useState([]);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  // load state + city list once
-useEffect(() => {
-    // public/data.json में आपका JSON file है
-    fetch("/data.json")
-      .then((res) => res.json())
-      .then((json) => {
-        // json.data एक array of arrays है
-        // हर row[0] = State name
-        const onlyStates = json.data.map((row) => row[0]);
-        setStates(onlyStates);
-      })
-      .catch((err) => console.error("Error fetching JSON:", err));
-  }, []);
-
-  // filter suggestions based on query
+  // Auto fetch suggestions when query is a valid 6-digit pincode
   useEffect(() => {
-    if (!query) {
+    if (!/^\d{6}$/.test(query)) {
+      setSuggestions([]);
+      setErrorMsg("");
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    (async () => {
+      try {
+        const res = await fetch(`http://localhost:5000/api/location/${query}`);
+        if (!res.ok) {
+          setSuggestions([]);
+          setErrorMsg("❌ No results found");
+          setLoading(false);
+          return;
+        }
+
+        const data = await res.json();
+        let arr = [];
+
+        if (data.pincode) {
+          // Header (city info)
+          arr.push({
+            label: `${data.city}, ${data.district}, ${data.state} - ${data.pincode}`,
+            state: data.state,
+            city: data.city,
+            district: data.district,
+            pincode: data.pincode,
+            isHeader: true,
+          });
+
+          // Localities
+          if (Array.isArray(data.localities)) {
+            data.localities.forEach((loc) =>
+              arr.push({
+                label: loc.locality,
+                state: data.state,
+                city: data.city,
+                district: data.district,
+                pincode: data.pincode,
+                lat: loc.lat,
+                lng: loc.lng,
+                localityId: loc._id,
+                isHeader: false,
+              })
+            );
+          }
+
+          setSuggestions(arr);
+          setErrorMsg("");
+        } else {
+          setSuggestions([]);
+          setErrorMsg("❌ No results found");
+        }
+      } catch (err) {
+        console.error(err);
+        setSuggestions([]);
+        setErrorMsg("❌ Error fetching data");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [query]);
+
+  // Handle "Enter" key for city search
+  const handleKeyDown = async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+
+    if (/^\d+$/.test(query) && query.length !== 6) {
+      setErrorMsg("❌ Please enter a valid 6-digit pincode");
       setSuggestions([]);
       return;
     }
 
-    // pincode check
-    if (/^\d{3,6}$/.test(query)) {
-      (async () => {
-        const res = await fetch(`https://api.postalpincode.in/pincode/${query}`);
+    if (isNaN(query)) {
+      setLoading(true);
+      try {
+        const res = await fetch(`http://localhost:5000/api/location/${query}`);
+        if (!res.ok) throw new Error("No results");
+
         const data = await res.json();
-        console.log(data);
-        if (data[0]?.Status === "Success" && data[0]?.PostOffice) {
-          setSuggestions(
-            data[0].PostOffice.map((po) => ({
-              label: `${po.Name}, ${po.District}, ${po.State} - ${po.Pincode}`,
-              state: po.State,
-              city: po.District,
-              pincode: po.Pincode,
-            }))
-          );
-          console.log(setSuggestions3q)
-        } else {
+        if (!Array.isArray(data) || data.length === 0) {
           setSuggestions([]);
+          setErrorMsg("❌ No city found");
+          return;
         }
-      })();
-      return;
+
+        const arr = data.map((city) => ({
+          label: `${city.name} (${city.district?.name || ""}, ${city.district?.state?.name || ""})`,
+          city: city.name,
+          district: city.district?.name || "",
+          state: city.district?.state?.name || "",
+          isHeader: true,
+        }));
+
+        setSuggestions(arr);
+        setErrorMsg("");
+      } catch (err) {
+        console.error(err);
+        setSuggestions([]);
+        setErrorMsg("❌ Error fetching data");
+      } finally {
+        setLoading(false);
+      }
     }
+  };
 
-    // states + cities
-    const filteredStates = states
-      .filter((s) => s.state_name.toLowerCase().includes(query.toLowerCase()))
-      .map((s) => ({
-        label: s.state_name,
-        state: s.state_name,
-        city: "",
-      }));
-
-    const filteredCities = cities
-      .filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
-      .slice(0, 15)
-      .map((c) => ({
-        label: `${c.name}, ${c.state_name}`,
-        state: c.state_name,
-        city: c.name,
-      }));
-
-    setSuggestions([...filteredStates, ...filteredCities]);
-  }, [query, states, cities]);
-
+  // Final search submit
   const handleSubmit = (e) => {
     e.preventDefault();
-    // you now have state, city, pincode from suggestion if needed
     onSearch?.({ location: query, budget, roomType });
   };
 
   return (
     <div className="bg-gray-100 p-4 rounded-lg shadow-md relative">
-      <form onSubmit={handleSubmit} className="flex flex-col md:flex-row gap-2 w-full">
+      <form
+        onSubmit={handleSubmit}
+        className="flex flex-col md:flex-row gap-2 w-full"
+      >
+        {/* Location Input */}
         <div className="relative flex-1">
           <input
             type="text"
-            placeholder="State / City / Pincode"
+            placeholder="Enter city name or 6-digit pincode"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setErrorMsg("");
+              if (isNaN(e.target.value)) setSuggestions([]); // clear when typing city
+            }}
+            onKeyDown={handleKeyDown}
             className="w-full p-2 border rounded"
           />
-          {suggestions.length > 0 && (
+
+          {/* Loader */}
+          {loading && (
+            <div className="absolute left-0 right-0 bg-white border rounded shadow z-10 p-2 text-gray-600 flex items-center gap-2">
+              <svg
+                className="animate-spin h-5 w-5 text-gray-500"
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+              >
+                <circle
+                  className="opacity-25"
+                  cx="12"
+                  cy="12"
+                  r="10"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                ></circle>
+                <path
+                  className="opacity-75"
+                  fill="currentColor"
+                  d="M4 12a8 8 0 018-8v4l3-3-3-3v4a12 12 0 00-12 12h4z"
+                ></path>
+              </svg>
+              Loading…
+            </div>
+          )}
+
+          {/* Error */}
+          {errorMsg && !loading && (
+            <div className="absolute left-0 right-0 bg-white border border-red-400 rounded shadow z-10 p-2 text-red-500">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Suggestions */}
+          {!errorMsg && !loading && suggestions.length > 0 && (
             <ul className="absolute left-0 right-0 bg-white border rounded shadow z-10 max-h-60 overflow-y-auto">
               {suggestions.map((s, idx) => (
                 <li
                   key={idx}
                   onClick={() => {
-                    // fill state/city info when clicked
                     setQuery(s.label);
                     setSuggestions([]);
-                    // also you can directly pass to onSearch:
                     onSearch?.({
-                      location: s.label,
                       state: s.state,
                       city: s.city,
-                      pincode: s.pincode,
+                      district: s.district,
+                      pincode: s.pincode || null,
+                      locality: s.isHeader ? null : s.label,
+                      lat: s.lat,
+                      lng: s.lng,
                       budget,
                       roomType,
                     });
                   }}
-                  className="p-2 hover:bg-gray-100 cursor-pointer"
+                  className={`p-2 ${
+                    s.isHeader
+                      ? "font-semibold bg-gray-50 cursor-pointer"
+                      : "hover:bg-gray-100 cursor-pointer"
+                  }`}
                 >
                   {s.label}
                 </li>
@@ -118,6 +214,7 @@ useEffect(() => {
           )}
         </div>
 
+        {/* Budget Slider */}
         <div className="flex-1 flex flex-col justify-center min-w-[150px]">
           <label className="text-sm font-medium text-gray-600">
             Budget: ₹{budget.toLocaleString()}
@@ -133,6 +230,7 @@ useEffect(() => {
           />
         </div>
 
+        {/* Room Type Dropdown */}
         <select
           className="flex-1 p-2 border rounded"
           value={roomType}
@@ -144,7 +242,11 @@ useEffect(() => {
           <option value="Flat">Flat</option>
         </select>
 
-        <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded">
+        {/* Submit */}
+        <button
+          type="submit"
+          className="bg-blue-600 text-white px-4 py-2 rounded"
+        >
           Search
         </button>
       </form>
